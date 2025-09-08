@@ -1,95 +1,69 @@
-# Step 1: Import Libraries
 import cv2
-import mediapipe as mp
+import numpy as np
 
-# Step 2: Initialize MediaPipe Hands
-mp_hands = mp.solutions.hands
-hands = mp_hands.Hands()
-mp_draw = mp.solutions.drawing_utils
 
-# Step 3: Initialize Video Capture
+# Step 1: Initialize Video Capture
 cap = cv2.VideoCapture(0)
 
-# Step 4: Capture and Process Each Frame
-while cap.isOpened():
+while True:
     ret, frame = cap.read()
     if not ret:
         break
     
-    # Flip the frame horizontally for a later selfie-view display
     frame = cv2.flip(frame, 1)
-    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    results = hands.process(frame_rgb)
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (35, 35), 0)
+    _, thresh = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     
-    # Initialize list to store landmark coordinates
-    landmark_list = []
+    # Find contours
+    contours, _ = cv2.findContours(thresh, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
     
-    if results.multi_hand_landmarks:
-        for hand_landmarks in results.multi_hand_landmarks:
-            mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
-            
-            # Extract landmark coordinates
-            h, w, c = frame.shape
-            for id, lm in enumerate(hand_landmarks.landmark):
-                cx, cy = int(lm.x * w), int(lm.y * h)
-                landmark_list.append([cx, cy])
-            
-            # Gesture recognition logic
-            gesture = None
-            if len(landmark_list) > 20:  # Ensure enough landmarks are detected
-                # Open Hand (Palm) Gesture
-                if (landmark_list[4][1] < landmark_list[3][1] and
-                    landmark_list[8][1] < landmark_list[6][1] and
-                    landmark_list[12][1] < landmark_list[9][1] and
-                    landmark_list[16][1] < landmark_list[13][1] and
-                    landmark_list[20][1] < landmark_list[17][1]):
-                    gesture = "Hello"
-                # Pointing Up Gesture
-                elif (landmark_list[4][1] > landmark_list[3][1] and
-                    landmark_list[8][1] < landmark_list[6][1] and
-                    landmark_list[12][1] < landmark_list[9][1] and
-                    landmark_list[16][1] < landmark_list[13][1] and
-                    landmark_list[20][1] < landmark_list[17][1]):
-                    gesture = "This is Teja"
-                # Fist Gesture
-                elif (landmark_list[4][1] < landmark_list[3][1] and
-                    landmark_list[8][1] < landmark_list[6][1] and
-                    landmark_list[12][1] < landmark_list[9][1] and
-                    landmark_list[16][1] < landmark_list[13][1] and
-                    landmark_list[20][1] < landmark_list[17][1]):
-                    gesture = "Fist"
-                # Peace Sign Gesture
-                elif (landmark_list[8][1] < landmark_list[6][1] and
-                    landmark_list[12][1] < landmark_list[10][1] and
-                    landmark_list[4][1] < landmark_list[3][1] and
-                    landmark_list[16][1] < landmark_list[15][1] and
-                    landmark_list[20][1] < landmark_list[19][1]):
-                    gesture = "Peace"
-                # Thumbs Up Gesture
-                elif (landmark_list[4][1] > landmark_list[3][1] and
-                    landmark_list[8][1] < landmark_list[6][1] and
-                    landmark_list[12][1] < landmark_list[9][1] and
-                    landmark_list[16][1] < landmark_list[13][1] and
-                    landmark_list[20][1] < landmark_list[17][1]):
-                    gesture = "Thumbs Up"
-                # OK Sign Gesture
-                elif (landmark_list[4][1] > landmark_list[3][1] and
-                    landmark_list[8][1] < landmark_list[6][1] and
-                    landmark_list[12][1] < landmark_list[9][1] and
-                    abs(landmark_list[8][1] - landmark_list[4][1]) < 50):
-                    gesture = "OK"
-            
-            # Display the corresponding text
-            if gesture:
-                cv2.putText(frame, gesture, (landmark_list[0][0] - 50, landmark_list[0][1] - 50),
-                            cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 255, 0), 3, cv2.LINE_AA)  # Increased fontScale and thickness
+    if contours:
+        cnt = max(contours, key=cv2.contourArea)
+        hull = cv2.convexHull(cnt)
+        cv2.drawContours(frame, [cnt], -1, (0, 255, 0), 2)
+        cv2.drawContours(frame, [hull], -1, (0, 0, 255), 2)
         
-    # Step 5: Display the Frame
-    cv2.imshow('Hand Gesture Recognition', frame)
+        # Convexity defects for gesture recognition
+        hull = cv2.convexHull(cnt, returnPoints=False)
+        if hull is not None and len(hull) > 3:
+            defects = cv2.convexityDefects(cnt, hull)
+            if defects is not None:
+                fingers = 0
+                for i in range(defects.shape[0]):
+                    s, e, f, d = defects[i, 0]
+                    start = tuple(cnt[s][0])
+                    end = tuple(cnt[e][0])
+                    far = tuple(cnt[f][0])
+                    
+                    # Cosine rule to check angle
+                    a = np.linalg.norm(np.array(end) - np.array(start))
+                    b = np.linalg.norm(np.array(far) - np.array(start))
+                    c = np.linalg.norm(np.array(end) - np.array(far))
+                    angle = np.arccos((b**2 + c**2 - a**2) / (2*b*c))
+                    
+                    if angle <= np.pi/2:
+                        fingers += 1
+                        cv2.circle(frame, far, 5, [0, 0, 255], -1)
+                
+                gesture = None
+                if fingers == 0:
+                    gesture = "Fist"
+                elif fingers == 1:
+                    gesture = "Thumbs Up / Point"
+                elif fingers == 2:
+                    gesture = "Peace"
+                elif fingers > 2:
+                    gesture = "Open Hand"
+                
+                if gesture:
+                    cv2.putText(frame, gesture, (50, 50),
+                                cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 255, 0), 3)
+    
+    cv2.imshow("Hand Gesture Recognition", frame)
     
     if cv2.waitKey(1) & 0xFF == ord('q'):
         break
 
-# Step 6: Release Resources
 cap.release()
 cv2.destroyAllWindows()
